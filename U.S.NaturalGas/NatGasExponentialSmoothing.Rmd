@@ -1,0 +1,319 @@
+---
+title: 'Week #13: Forecasting U.S. Natural Gas Consumption with Exponential Smoothing'
+author: "Hayden Patterson"
+date: "West Chester University"
+output:
+  html_document: 
+    toc: yes
+    toc_float: yes
+    toc_depth: 4
+    fig_width: 6
+    fig_height: 4
+    fig_caption: yes
+    number_sections: yes
+    toc_collapsed: yes
+    code_folding: hide
+    code_download: yes
+    smooth_scroll: yes
+    theme: lumen
+    df_print: kable
+  word_document: 
+    toc: yes
+    toc_depth: 4
+    fig_caption: yes
+    keep_md: yes
+  pdf_document: 
+    toc: yes
+    toc_depth: 4
+    fig_caption: yes
+    number_sections: yes
+    fig_width: 5
+    fig_height: 4
+---
+```{=html}
+<style type="text/css">
+h1.title {
+  font-size: 20px;
+  color: DarkRed;
+  text-align: center;
+  font-weight: bold;
+}
+h4.author { /* Header 4 - and the author and data headers use this too  */
+    font-size: 18px;
+  font-family: "Times New Roman", Times, serif;
+  color: DarkRed;
+  text-align: center;
+  font-weight: bold;
+}
+h4.date { /* Header 4 - and the author and data headers use this too  */
+  font-size: 18px;
+  font-family: "Times New Roman", Times, serif;
+  color: DarkBlue;
+  text-align: center;
+  font-weight: bold;
+}
+h1 { /* Header 1 - and the author and data headers use this too  */
+    font-size: 22px;
+    font-family: "Times New Roman", Times, serif;
+    color: darkred;
+    text-align: center;
+    font-weight: bold;
+}
+h2 { /* Header 2 - and the author and data headers use this too  */
+    font-size: 18px;
+    font-family: "Times New Roman", Times, serif;
+    color: navy;
+    text-align: left;
+    font-weight: bold;
+}
+
+h3 { /* Header 3 - and the author and data headers use this too  */
+    font-size: 15px;
+    font-family: "Times New Roman", Times, serif;
+    color: navy;
+    text-align: left;
+    font-weight: bold;
+}
+
+h4 { /* Header 4 - and the author and data headers use this too  */
+    font-size: 18px;
+    font-family: "Times New Roman", Times, serif;
+    color: darkred;
+    text-align: left;
+    font-weight: bold;
+}
+</style>
+```
+
+```{r setup, include=FALSE}
+# code chunk specifies whether the R code, warnings, and output 
+# will be included in the output files.
+if (!require("knitr")) {
+   install.packages("knitr")
+   library(knitr)
+}
+if (!require("forecast")) {
+   install.packages("forecast")
+   library(forecast)
+}
+
+
+knitr::opts_chunk$set(echo = TRUE,       
+                      warnings = FALSE,   
+                      results = TRUE,   
+                      message = FALSE,
+                      fig.align='center', 
+                      fig.pos = 'ht')
+```
+
+# Introduction
+
+## Data Description
+
+The time series is the monthly **total U.S. natural gas consumption** reported by the U.S. Energy Information Administration (EIA): <https://www.eia.gov/dnav/ng/hist/n9140us2m.htm>. EIA reports the series in million cubic feet (MMcf). It is converted here to **billion cubic feet (Bcf)** by dividing by 1,000, so a value of 3,000 Bcf means 3 trillion cubic feet of gas used in that month. All values in this report are in Bcf. The full series runs from January 2001 to September 2026 (309 months). Following the course guideline of using 150-200 of the most recent observations, this analysis uses the **latest 168 months, from October 2012 to September 2026**, the same window used in the previous decomposition assignment.
+
+**Exponential smoothing** is a family of forecasting methods that predict future values from a weighted average of past values, where recent months get more weight and older months get exponentially less. This series fits the assignment because it has both components that exponential smoothing models are built to capture:
+
+* **Trend** (the long-run direction of the series): typical monthly use rose by about 30% over the window, largely because natural gas replaced coal in electricity generation.
+* **Seasonality** (a pattern that repeats at the same time every year): gas is the main U.S. heating fuel, so use peaks every winter, with a smaller second peak in July and August from air-conditioning demand.
+
+```{r}
+## Read the data: Month (YYYY-MM) and Consumption (MMcf).
+## Keep the CSV in the same folder as this Rmd file, or replace the file name with its raw GitHub URL.
+natgas <- read.csv("us_natgas_consumption_monthly.csv")
+sum(is.na(natgas$Consumption))                      # check for missing values
+natgas$Bcf <- natgas$Consumption / 1000             # MMcf -> Bcf
+gas.recent <- tail(natgas, 168)                     # most recent 168 months
+head(gas.recent, 1); tail(gas.recent, 1)            # should be 2012-10 and 2026-09
+```
+
+```{r fig.align='center', fig.width=6, fig.height=3, fig.cap="Monthly U.S. natural gas consumption, Oct 2012 - Sep 2026 (168 months)."}
+gas.ts <- ts(gas.recent$Bcf, start = c(2012, 10), frequency = 12)
+par(mar = c(2, 4, 2, 2))
+plot(gas.ts, main = "U.S. Natural Gas Consumption, Oct 2012 - Sep 2026",
+     xlab = "", ylab = "Billion cubic feet")
+```
+
+The serial plot (the data plotted in time order) shows a clear upward trend and a strong, regular seasonal cycle. Every year has a tall winter peak (December to February), low points in spring and fall, and a smaller bump in July and August. Winter peaks rise from under 3,000 Bcf early in the sample to almost 4,000 Bcf in January 2025, and the spring lows rise in the same way.
+
+# Data and Train/Test Split
+
+Since this is monthly data, the **last 12 months (October 2025 - September 2026)** are held out as the **test set**. The first 156 months (October 2012 - September 2025) are the **training set**, which is used to fit ("train") the smoothing models. The models never see the test data, so comparing their forecasts with the test set shows how well each model forecasts months it has not seen.
+
+```{r}
+n0 <- nrow(gas.recent)                              # 168
+train.gas <- gas.recent$Bcf[1:(n0 - 12)]            # 156 training months
+test.gas  <- gas.recent$Bcf[(n0 - 11):n0]           # 12 test months
+gas <- ts(train.gas, start = c(2012, 10), frequency = 12)
+c(length(train.gas), length(test.gas))
+end(gas)                                            # should be 2025, month 9
+```
+
+```{r fig.align='center', fig.width=6, fig.height=3, fig.cap="Training data: monthly U.S. natural gas consumption, Oct 2012 - Sep 2025 (156 months)."}
+par(mar = c(2, 4, 2, 2))
+plot(gas, main = "Training Data, Oct 2012 - Sep 2025", xlab = "", ylab = "Billion cubic feet")
+```
+
+The training series has the same features as the full series: an upward trend and a repeating winter-summer pattern. Seasonality can be **additive** (the winter peak is a fixed number of Bcf above normal every year) or **multiplicative** (the winter peak is a fixed percentage above normal, so it grows as the series grows). To choose between them, we check whether the seasonal swings grow with the level of the series. The swings get somewhat larger in later years, but not by much: the within-year range moves between about 1,000 and 1,600 Bcf mostly depending on how cold each winter was, and the level rises only about 30% over the sample. So the plot does not clearly favor one type. Because of this, both additive and multiplicative Holt-Winters models are fitted below, and the data are used to decide.
+
+# Candidate Smoothing Models
+
+Eight smoothing models are fitted to the training data, each forecasting 12 months ahead. Each model is also labeled in **ETS notation**, ETS(Error, Trend, Seasonality), where each letter says how that part enters the model: **N** = none, **A** = additive, **M** = multiplicative, and a subscript **d** = damped. A **damped** trend is one that gradually flattens out over the forecast period instead of growing forever.
+
+* **SES (simple exponential smoothing)**, ETS(A,N,N): no trend and no seasonality. The forecast is a flat line at the last smoothed level.
+* **Holt linear**, ETS(A,A,N): named after Charles Holt; a level (the current typical value) plus a linear trend, no seasonality.
+* **Holt additive damped**, ETS(A,$A_d$,N): Holt's trend, flattened over the forecast horizon (the 12 months being forecast) by a damping parameter $\phi$ (phi).
+* **Holt exponential damped**, ETS(A,$M_d$,N): a multiplicative (percentage) trend that is damped.
+* **HW (Holt-Winters) additive**, ETS(A,A,A): Holt's method extended by Peter Winters to include seasonality; level, linear trend, and a seasonal effect of fixed size (in Bcf) added each month.
+* **HW multiplicative**, ETS(M,A,M): level, linear trend, and a seasonal effect that is a fixed percentage of the level.
+* **HW additive damped** and **HW multiplicative damped**: the same two Holt-Winters models with a damped trend.
+
+```{r}
+fit1 = ses(gas, h = 12)
+fit2 = holt(gas, initial = "optimal", h = 12)                   ## optimal alpha and beta
+fit3 = holt(gas, damped = TRUE, h = 12)                         ## additive damping
+fit4 = holt(gas, exponential = TRUE, damped = TRUE, h = 12)     ## multiplicative damp
+fit5 = hw(gas, h = 12, seasonal = "additive")
+fit6 = hw(gas, h = 12, seasonal = "multiplicative")
+fit7 = hw(gas, h = 12, seasonal = "additive", damped = TRUE)
+fit8 = hw(gas, h = 12, seasonal = "multiplicative", damped = TRUE)
+```
+
+# Training Accuracy
+
+```{r}
+accuracy.table = round(rbind(accuracy(fit1), accuracy(fit2), accuracy(fit3), accuracy(fit4),
+                             accuracy(fit5), accuracy(fit6), accuracy(fit7), accuracy(fit8)), 4)
+row.names(accuracy.table) = c("SES", "Holt Linear", "Holt Add. Damped", "Holt Exp. Damped",
+                              "HW Add.", "HW Exp.", "HW Add. Damp", "HW Exp. Damp")
+kable(accuracy.table, caption = "The accuracy measures of various exponential smoothing models
+      based on the training data")
+```
+
+The table reports how closely each model's one-step-ahead predictions match the training data. The columns are: **ME** (mean error, the average error; near 0 means no systematic over- or under-prediction), **RMSE** (root mean squared error, a typical error size in Bcf that penalizes large misses heavily), **MAE** (mean absolute error, the average size of the error in Bcf), **MPE** and **MAPE** (mean percentage error and mean absolute percentage error, the same ideas expressed as a percent of the actual value), **MASE** (mean absolute scaled error; below 1 means the model beats a simple "same month last year" forecast, above 1 means it does worse), and **ACF1** (the correlation between each error and the previous month's error; near 0 means the model has not left a pattern behind). For all except ME, MPE and ACF1, smaller is better.
+
+The table splits the eight models into two clear groups. The four non-seasonal models (SES and the three Holt models) all fit poorly and almost identically: RMSE of about 325-329 Bcf, MAPE of about 10.2-10.4%, and MASE above 2, which means they fit the training data worse than simply using the same month from last year as the forecast. These models have no seasonal component, so the large winter-summer swings end up in their errors. Adding a trend does not help, because the trend is small compared with the seasonal swings.
+
+The four Holt-Winters models are about three times more accurate: RMSE of about 109-119 Bcf, MAPE of about 3.3-3.7%, and MASE around 0.7. **HW additive has the best training accuracy on every main measure** (RMSE 108.9, MAE 83.3, MAPE 3.30%), with HW additive damped and HW multiplicative damped close behind. HW multiplicative (undamped) is the weakest Holt-Winters model and its errors are the most correlated from one month to the next (ACF1 = 0.42), so it leaves the most pattern unexplained.
+
+# Forecast Plots
+
+```{r fig.align='center', fig.width=6, fig.height=6.5, fig.cap="Training data (Oct 2012 - Sep 2025), 12-month forecasts from the eight smoothing models, and actual test values (black points)."}
+par(mfrow = c(2, 1), mar = c(3, 4, 3, 1))
+###### plot the original data
+pred.id = 157:168
+plot(1:156, train.gas, lwd = 2, type = "o", ylab = "Bcf", xlab = "",
+     xlim = c(1, 168), ylim = c(900, 4000), cex = 0.3,
+     main = "Non-seasonal Smoothing Models")
+lines(pred.id, fit1$mean, col = "red")
+lines(pred.id, fit2$mean, col = "blue")
+lines(pred.id, fit3$mean, col = "purple")
+lines(pred.id, fit4$mean, col = "navy")
+##
+points(pred.id, fit1$mean, pch = 16, col = "red", cex = 0.5)
+points(pred.id, fit2$mean, pch = 17, col = "blue", cex = 0.5)
+points(pred.id, fit3$mean, pch = 19, col = "purple", cex = 0.5)
+points(pred.id, fit4$mean, pch = 21, col = "navy", cex = 0.5)
+points(pred.id, test.gas, pch = 19, col = "black", cex = 0.6)    # actual test values
+legend("bottomleft", ncol = 3, lty = c(1, 1, 1, 1, NA), col = c("red", "blue", "purple", "navy", "black"),
+       pch = c(16, 17, 19, 21, 19),
+       c("SES", "Holt Linear", "Holt Linear Damped", "Holt Multiplicative Damped", "Actual (test)"),
+       cex = 0.7, bty = "n")
+###########
+plot(1:156, train.gas, lwd = 2, type = "o", ylab = "Bcf", xlab = "",
+     xlim = c(1, 168), ylim = c(900, 4000), cex = 0.3,
+     main = "Holt-Winters Trend and Seasonal Smoothing Models")
+lines(pred.id, fit5$mean, col = "red")
+lines(pred.id, fit6$mean, col = "blue")
+lines(pred.id, fit7$mean, col = "purple")
+lines(pred.id, fit8$mean, col = "navy")
+##
+points(pred.id, fit5$mean, pch = 16, col = "red", cex = 0.5)
+points(pred.id, fit6$mean, pch = 17, col = "blue", cex = 0.5)
+points(pred.id, fit7$mean, pch = 19, col = "purple", cex = 0.5)
+points(pred.id, fit8$mean, pch = 21, col = "navy", cex = 0.5)
+points(pred.id, test.gas, pch = 19, col = "black", cex = 0.6)    # actual test values
+legend("bottomleft", ncol = 3, lty = c(1, 1, 1, 1, NA), col = c("red", "blue", "purple", "navy", "black"),
+       pch = c(16, 17, 19, 21, 19),
+       c("HW Additive", "HW Multiplicative", "HW Additive Damped", "HW Multiplicative Damped", "Actual (test)"),
+       cex = 0.7, bty = "n")
+```
+
+The top panel shows why the non-seasonal models fail. SES and the two damped Holt models give an almost flat forecast at about 2,460 Bcf, the level of September 2025, the last training month. Their smoothing parameter $\alpha$ (alpha, the weight given to the newest observation) is essentially 1, so they simply repeat the most recent value. Holt linear adds a slight slope but is still nearly a straight line. None of them can produce the winter peak, so they miss December 2025 to February 2026 by 700-1,400 Bcf.
+
+The bottom panel shows that all four Holt-Winters forecasts follow the actual test values closely. They reproduce the winter peak in January 2026, the spring low in May, and the summer bump in July and August. The four lines are close to each other; the biggest visible gap from the actual values is in March 2026, where all four over-forecast by about 230-300 Bcf, and in August and September 2026, where they under-forecast slightly. The forecasts continue the upward trend, but the trend is small over 12 months, so the seasonal pattern dominates their shape.
+
+# Test-Set Accuracy
+
+```{r}
+acc.fun = function(test.data, mod.obj){
+  PE = 100*(test.data - mod.obj$mean)/mod.obj$mean
+  MAPE = mean(abs(PE))
+  ###
+  E = test.data - mod.obj$mean
+  MSE = mean(E^2)
+  ###
+  accuracy.metric = c(MSE = MSE, MAPE = MAPE)
+  accuracy.metric
+}
+```
+
+```{r}
+pred.accuracy = rbind(SES = acc.fun(test.data = test.gas, mod.obj = fit1),
+                      Holt.Add = acc.fun(test.data = test.gas, mod.obj = fit2),
+                      Holt.Add.Damp = acc.fun(test.data = test.gas, mod.obj = fit3),
+                      Holt.Exp = acc.fun(test.data = test.gas, mod.obj = fit4),
+                      HW.Add = acc.fun(test.data = test.gas, mod.obj = fit5),
+                      HW.Exp = acc.fun(test.data = test.gas, mod.obj = fit6),
+                      HW.Add.Damp = acc.fun(test.data = test.gas, mod.obj = fit7),
+                      HW.Exp.Damp = acc.fun(test.data = test.gas, mod.obj = fit8))
+kable(round(pred.accuracy, 3), caption = "The accuracy measures of various exponential smoothing models
+      based on the testing data (MSE in squared Bcf; MAPE in percent)")
+```
+
+This table measures forecast accuracy on the 12 test months using the case study's function `acc.fun()`. **MSE** (mean squared error) is the average of the squared forecast errors, so large misses count heavily; **MAPE** (mean absolute percentage error) is the average size of the error as a percent of the forecast. Smaller is better for both.
+
+The test-set results confirm the training results. The non-seasonal models have test MSE above 338,000 and MAPE of 16-18%, while all four Holt-Winters models have MSE between about 15,000 and 18,000 and MAPE between 3.4% and 3.9%, more than 20 times smaller in MSE.
+
+Among the Holt-Winters models, the two measures disagree slightly. **HW additive has the smallest MSE** (about 15,316), while **HW multiplicative has the smallest MAPE** (3.41% compared with 3.79%). MSE squares the errors, so it is driven by the large winter months, where HW additive is closer; MAPE weights every month equally in percentage terms, and HW multiplicative is closer in several of the low-use months. The differences among the Holt-Winters models are small compared with the gap between them and the non-seasonal models.
+
+We choose **HW additive (linear trend, additive seasonality)** as the final model. It has the best training accuracy on every measure and the best test MSE, and its MAPE is close to the best. This is consistent with the serial plot, where the seasonal swings did not grow much with the level, and with the previous assignment, where additive and multiplicative seasonality could not be clearly separated. The damped versions did not help, which makes sense because the trend over the sample is steady rather than leveling off.
+
+# Final Model
+
+The models above were trained on the training data and compared using both training and test data. **To use the model for real forecasting, we refit it on the entire data (all 168 months) to update the smoothing parameters.**
+
+```{r}
+gas.full = ts(gas.recent$Bcf, start = c(2012, 10), frequency = 12)
+final.model = hw(gas.full, h = 12, seasonal = "additive")
+smoothing.parameter = final.model$model$par[1:3]
+kable(round(smoothing.parameter, 4), col.names = "Estimate",
+      caption = "Estimated values of the smoothing parameters in
+      Holt-Winters linear trend with additive seasonality (full data)")
+```
+
+The smoothing parameters are between 0 and 1, and each one controls how fast its part of the model reacts to new data. A value near 1 means the model mostly trusts the newest month; a value near 0 means it mostly trusts the long history and changes very slowly:
+
+* **$\alpha \approx 0.21$ (level):** moderately small. Each new month moves the level about 21% of the way toward the new observation, so the level updates gradually and is not thrown off by a single unusually cold or warm month.
+* **$\beta \approx 0.0001$ (trend):** essentially 0. The slope is estimated once and stays nearly constant, which means the data are consistent with a steady upward trend over the whole period.
+* **$\gamma \approx 0.0001$ (seasonality):** essentially 0. The seasonal pattern is almost fixed from year to year, which matches the very regular winter-summer cycle in the serial plot.
+
+```{r fig.align='center', fig.width=6, fig.height=3.5, fig.cap="Full data (Oct 2012 - Sep 2026) and the final HW additive model's forecast for Oct 2026 - Sep 2027 with 80% and 95% prediction intervals."}
+par(mar = c(2, 4, 2, 2))
+plot(final.model, main = "Final model: HW additive forecast, Oct 2026 - Sep 2027",
+     ylab = "Bcf", xlab = "")
+```
+
+The final forecast continues the seasonal pattern and the slow upward trend into the next year, with a winter peak in January 2027. The shaded bands are **prediction intervals**: the darker band is the range where the actual value should fall about 80% of the time, and the lighter band about 95% of the time. They show the uncertainty, which grows the further ahead the forecast goes.
+
+# Conclusion and Limitations
+
+This analysis fitted eight exponential smoothing models to monthly U.S. natural gas consumption (October 2012 - September 2025) and evaluated them on the 12 held-out months (October 2025 - September 2026).
+
+**Findings.** The series has a clear trend and strong seasonality, so only the Holt-Winters models were competitive. The non-seasonal models (SES and Holt) produced flat or straight-line forecasts that missed every winter peak, with test MAPE of 16-18%. All four Holt-Winters models forecast the test year with an average error of under 4%. **HW additive** had the best training accuracy and the smallest test MSE, so it was chosen as the final model and refit on the full data. Its smoothing parameters show a level that updates gradually and a trend and seasonal pattern that are nearly constant over time.
+
+**Limitations.**
+
+* Exponential smoothing is only suited to **short-term** forecasting, because it assumes the current trend and seasonal pattern continue.
+* Natural gas use depends heavily on **weather**, which the model does not include. An unusually cold or mild winter will cause large errors, as seen in March 2026.
+* The ranking is based on a **single 12-month test set**, so it could change with a different forecast window, and the additive and multiplicative Holt-Winters models were close enough that either is a reasonable choice.
