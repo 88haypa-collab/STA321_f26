@@ -1,0 +1,698 @@
+---
+title: "Forecasting U.S. Natural Gas Consumption: Time Series Decomposition and Exponential Smoothing"
+subtitle: "STA321 Final Project"
+author: "Hayden Patterson"
+date: "West Chester University"
+output:
+  html_document:
+    toc: yes
+    toc_float: yes
+    toc_depth: 4
+    fig_width: 6
+    fig_height: 4
+    fig_caption: yes
+    number_sections: yes
+    toc_collapsed: yes
+    code_folding: hide
+    code_download: yes
+    smooth_scroll: yes
+    theme: lumen
+    df_print: kable
+  word_document:
+    toc: yes
+    toc_depth: 4
+    fig_caption: yes
+    keep_md: yes
+  pdf_document:
+    toc: yes
+    toc_depth: 4
+    fig_caption: yes
+    number_sections: yes
+    fig_width: 5
+    fig_height: 4
+---
+```{=html}
+<style type="text/css">
+h1.title {
+  font-size: 20px;
+  color: DarkRed;
+  text-align: center;
+  font-weight: bold;
+}
+h4.author { /* Header 4 - and the author and data headers use this too  */
+    font-size: 18px;
+  font-family: "Times New Roman", Times, serif;
+  color: DarkRed;
+  text-align: center;
+  font-weight: bold;
+}
+h4.date { /* Header 4 - and the author and data headers use this too  */
+  font-size: 18px;
+  font-family: "Times New Roman", Times, serif;
+  color: DarkBlue;
+  text-align: center;
+  font-weight: bold;
+}
+h1 { /* Header 1 - and the author and data headers use this too  */
+    font-size: 22px;
+    font-family: "Times New Roman", Times, serif;
+    color: darkred;
+    text-align: center;
+    font-weight: bold;
+}
+h2 { /* Header 2 - and the author and data headers use this too  */
+    font-size: 18px;
+    font-family: "Times New Roman", Times, serif;
+    color: navy;
+    text-align: left;
+    font-weight: bold;
+}
+
+h3 { /* Header 3 - and the author and data headers use this too  */
+    font-size: 15px;
+    font-family: "Times New Roman", Times, serif;
+    color: navy;
+    text-align: left;
+    font-weight: bold;
+}
+
+h4 { /* Header 4 - and the author and data headers use this too  */
+    font-size: 18px;
+    font-family: "Times New Roman", Times, serif;
+    color: darkred;
+    text-align: left;
+    font-weight: bold;
+}
+</style>
+```
+
+```{r setup, include=FALSE}
+if (!require("knitr")) { install.packages("knitr"); library(knitr) }
+if (!require("forecast")) { install.packages("forecast"); library(forecast) }
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, results = TRUE,
+                      message = FALSE, fig.align = 'center', fig.pos = 'ht')
+```
+
+# Introduction
+
+## Background
+
+Natural gas is the main fuel for heating U.S. homes and businesses and, since the mid-2010s, the largest source of U.S. electricity. How much gas the country uses each month matters to utilities that schedule storage and pipeline capacity, to power producers, and to anyone forecasting energy prices. Monthly consumption follows a strong yearly cycle (a large winter peak for heating and a smaller summer peak for air conditioning) on top of a slow long-run trend. That combination makes it a good case for the two time series approaches covered in this course: **decomposition** and **exponential smoothing**.
+
+## Practical Questions
+
+This project answers four questions:
+
+1. **Structure:** How strong are the trend and the seasonal pattern in U.S. natural gas consumption, and has the seasonal pattern changed over time?
+2. **Training size:** When forecasting with STL decomposition, does using only recent data (a shorter training window) give better forecasts than using the full history?
+3. **Smoothing model:** Which exponential smoothing model (SES, Holt, or Holt-Winters, with or without damping) forecasts this series best?
+4. **Overall:** Which approach forecasts the most recent 12 months most accurately, and what does it predict for October 2026 - September 2027?
+
+## Data Description
+
+The time series is the monthly **total U.S. natural gas consumption**, reported by the U.S. Energy Information Administration (EIA): <https://www.eia.gov/dnav/ng/hist/n9140us2m.htm>. EIA reports the series in million cubic feet (MMcf). For readability, it is converted here to **billion cubic feet (Bcf)** by dividing by 1,000, so a value of 3,000 Bcf means 3 trillion cubic feet of gas used in that month. The full series runs from January 2001 to September 2026 (309 months, EIA release of November 30, 2026).
+
+Following the course guideline of using 150-200 of the most recent observations, this analysis uses the **latest 168 months (14 full years), from October 2012 to September 2026**. Two features of the series drive the analysis:
+
+* **Trend** (the long-run direction of the series): typical monthly use rose by about 30% over the window, largely because natural gas replaced coal in electricity generation.
+* **Seasonality** (a pattern that repeats at the same time every year): consumption peaks every winter, with a smaller second peak in July and August when power plants burn more gas to meet air-conditioning demand.
+
+```{r}
+## Read the data. The CSV is the EIA table reshaped into two columns: Month (YYYY-MM) and Consumption (MMcf).
+## Keep the CSV in the same folder as this Rmd file, or replace the file name with its raw GitHub URL.
+natgas <- read.csv("us_natgas_consumption_monthly.csv")
+sum(is.na(natgas$Consumption))                  # check for missing values
+natgas$Bcf <- natgas$Consumption / 1000         # million cubic feet -> billion cubic feet
+gas.recent <- tail(natgas, 168)                 # most recent 168 months
+head(gas.recent, 1); tail(gas.recent, 1)        # should be 2012-10 and 2026-09
+```
+
+## Time Series Object
+
+Since this is monthly data with an annual cycle, `frequency = 12` is used, and the series starts in October 2012.
+
+```{r fig.width=6, fig.height=3, fig.cap="Monthly U.S. natural gas consumption, Oct 2012 - Sep 2026 (168 months)."}
+gas.ts <- ts(gas.recent$Bcf, frequency = 12, start = c(2012, 10))
+par(mar = c(4, 4, 2, 2))
+plot(gas.ts, lwd = 2, type = "o", cex = 0.3,
+     main = "U.S. Natural Gas Consumption, Oct 2012 - Sep 2026",
+     xlab = "Year", ylab = "Billion cubic feet (Bcf)")
+```
+
+The serial plot (the data plotted in time order) shows a strong, regular seasonal cycle: every year has a tall winter peak (December to February) and a lower summer bump (July and August), with low points in spring and fall. There is also a clear upward trend: winter peaks rise from under 3,000 Bcf early in the sample to nearly 4,000 Bcf in January 2025, and the summer and spring lows rise in the same way. There are no large one-off spikes or regime changes, so the year-to-year pattern is very stable.
+
+## Test Set
+
+All forecasting methods in this report are evaluated on the same **test set**: the **last 12 months (October 2025 - September 2026)**, one full seasonal cycle. The models never see these months while being fit, so comparing forecasts with the test set shows how well each model forecasts months it has not seen. Accuracy is measured with **MSE** (mean squared error, which penalizes large misses heavily) and **MAPE** (mean absolute percentage error, the average size of the error as a percent). Both are computed with the class case study's function `acc.fun()`, which divides each error by the **forecast** value, so MAPE is the average percent error relative to the forecast.
+
+```{r}
+## Accuracy function from the class notes (Week 13 case study)
+acc.fun = function(test.data, mod.obj){
+  PE = 100*(test.data - mod.obj$mean)/mod.obj$mean
+  MAPE = mean(abs(PE))
+  ###
+  E = test.data - mod.obj$mean
+  MSE = mean(E^2)
+  ###
+  accuracy.metric = c(MSE = MSE, MAPE = MAPE)
+  accuracy.metric
+}
+```
+
+# Exploratory Analysis
+
+## Additive or Multiplicative? Raw vs. Log Scale
+
+```{r fig.width=7, fig.height=3.5, fig.cap="Raw (left) and log-transformed (right) monthly natural gas consumption."}
+par(mfrow = c(1, 2), mar = c(3, 4, 3, 1))
+plot(gas.ts, lwd = 2, type = "o", cex = 0.3, main = "Raw consumption", xlab = "Year", ylab = "Bcf")
+plot(log(gas.ts), lwd = 2, type = "o", cex = 0.3, col = "navy", main = "Log consumption", xlab = "Year", ylab = "log(Bcf)")
+par(mfrow = c(1, 1))
+```
+
+```{r}
+## Ratio of each year's largest month to its smallest month (Oct-Sep years)
+year.ratio <- aggregate(gas.ts, FUN = function(x) max(x) / min(x))
+year.range <- aggregate(gas.ts, FUN = function(x) max(x) - min(x))
+kable(data.frame(Year = paste0(2012:2025, "-", 13:26),
+                 Range.Bcf = round(as.numeric(year.range)),
+                 Max.over.Min = round(as.numeric(year.ratio), 2)),
+      caption = "Within-year range (Bcf) and ratio of the highest to the lowest month, by October-September year.")
+```
+
+The raw and log plots look very similar. The table shows why: the within-year range moves around between about 1,000 and 1,600 Bcf, mostly depending on how cold each winter was, and it does not grow steadily with the level. The ratio of the highest to the lowest month also stays between about 1.5 and 1.8. Because the level rises only about 30% over the sample, the seasonal swing has little room to grow, so the data cannot clearly separate an additive from a multiplicative pattern.
+
+We still model the series on the log scale, $\log(y_t) = \log(T_t) + \log(S_t) + \log(E_t)$, which corresponds to a multiplicative model $y_t = T_t \times S_t \times E_t$ on the original scale. There are two reasons. First, heating and cooling demand naturally scale with the size of the market, so a seasonal effect stated as a percentage of the trend is easier to interpret. Second, this matches the method used in the course case study. Whether additive or multiplicative seasonality fits better is tested directly with the Holt-Winters models in the exponential smoothing section.
+
+## Is There Seasonality?
+
+```{r fig.width=6, fig.height=3.5, fig.cap="Month plot: consumption by calendar month. Horizontal lines are each month's average across 2012-2026."}
+monthplot(gas.ts, main = "Month plot: consumption by calendar month", ylab = "Bcf", xlab = "Calendar month",
+          col = "navy", col.base = "red", lwd.base = 2)
+legend("topright", lty = 1, lwd = c(1, 2), col = c("navy", "red"), c("Monthly values by year", "Month average"),
+       cex = 0.7, bty = "n")
+```
+
+```{r fig.width=6, fig.height=3.5, fig.cap="Seasonal plot: one line per year. All years follow the same shape, which indicates strong seasonality."}
+yr.cols <- colorRampPalette(c("navy", "purple", "red"))(15)
+seasonplot(gas.ts, type = "o", cex = 0.3, col = yr.cols, main = "Seasonal plot",
+           ylab = "Bcf", xlab = "Calendar month")
+legend("top", lty = 1, col = yr.cols[c(1, 8, 15)], c("2012", "2019", "2026"),
+       cex = 0.7, bty = "n")
+```
+
+The month plot shows large differences between calendar months. January has the highest average (about 3,360 Bcf), followed by December and February, while May has the lowest (about 2,090 Bcf), so the typical January uses about 60% more gas than the typical May. July and August (about 2,390 Bcf) are clearly above June and September, which is the summer air-conditioning peak. Within each month, the small vertical lines rise from left to right, which shows the upward trend inside every calendar month.
+
+The seasonal plot tells the same story from a different angle. Every year's line has the same "W" shape: high in winter, low in spring, a small summer bump, low in fall, and high again in winter. The lines are stacked, with later years generally above earlier years, which is the trend. The main differences between years are in the height of the winter months, which depends on how cold each winter was. This is the opposite of the Henry Hub natural gas price series analyzed earlier in the course, where the yearly lines crossed with no common shape. Here, seasonality is strong and very regular.
+
+# Decomposition
+
+```{r}
+log.gas.ts <- log(gas.ts)
+```
+
+## Classical Decomposition
+
+```{r fig.width=6, fig.height=4, fig.cap="Classical additive decomposition of log monthly natural gas consumption (Oct 2012 - Sep 2026): observed series, trend (centered 12-month moving average), fixed seasonal component, and random remainder."}
+cls.decomp <- decompose(log.gas.ts, "additive")
+par(mar = c(2, 2, 2, 2))
+plot(cls.decomp, xlab = "")
+```
+
+```{r}
+## Seasonal indices from the classical decomposition, ordered January to December
+s.idx <- tapply(cls.decomp$seasonal, cycle(log.gas.ts), mean)
+kable(data.frame(Month = month.abb, Log.Index = round(s.idx, 3),
+                 Percent.Effect = round(100 * (exp(s.idx) - 1), 1)),
+      caption = "Classical seasonal indices on the log scale and as a percent effect relative to the trend.")
+```
+
+The classical decomposition separates the series cleanly. The **trend** (centered 12-month moving average) rises from about 7.65 to about 7.94 on the log scale, which is roughly a 30% increase in typical monthly use over the sample. The rise is not perfectly even: growth is slow from 2013 to 2017, there is a jump in 2018, the trend is flat from 2019 to 2021 (including the pandemic year 2020), and it rises steadily again from 2022 on. There is no sustained decline.
+
+The **seasonal** component is large compared with the remainder. The table converts the log-scale indices to percentages: January is about 37% above the trend, December about 24% above, and May about 16% below. July and August are only about 5% below trend, compared with about 14-16% below in June and September, which is the summer bump. Because the classical method forces the seasonal pattern to repeat identically every year, the seasonal panel is a perfectly regular wave.
+
+The **remainder** is small, mostly within about $\pm 0.1$ on the log scale (about $\pm 10\%$), and the largest values occur in winter months. This matches what we expect: weather makes some winters colder or warmer than average, and that variation cannot be captured by a fixed seasonal pattern.
+
+## STL Decomposition
+
+```{r fig.width=7, fig.height=4, fig.cap="STL decomposition of log monthly natural gas consumption (s.window = 12): observed data, seasonal, LOESS trend, and remainder. The gray bars at the right show the relative scale of each panel."}
+stl.decomp <- stl(log.gas.ts, s.window = 12)
+plot(stl.decomp)
+```
+
+```{r}
+## Strength of trend and seasonality (Hyndman & Athanasopoulos): 1 = very strong, 0 = none
+cmp <- stl.decomp$time.series
+F.trend  <- max(0, 1 - var(cmp[, "remainder"]) / var(cmp[, "trend"] + cmp[, "remainder"]))
+F.season <- max(0, 1 - var(cmp[, "remainder"]) / var(cmp[, "seasonal"] + cmp[, "remainder"]))
+kable(data.frame(Component = c("Trend", "Seasonality"),
+                 Strength = round(c(F.trend, F.season), 3)),
+      caption = "Strength of the trend and seasonal components from the STL decomposition.")
+```
+
+The STL decomposition gives the same overall picture as the classical one. The gray bars on the right all represent the same distance, so a shorter bar means a panel with a larger range. The seasonal bar is much shorter than the remainder bar, so the seasonal movement is much larger than the leftover noise, and the seasonal component ranges from about -0.18 to +0.32 on the log scale. The strength measures confirm this: both trend and seasonality are strong (values close to 1). This is very different from the Henry Hub natural gas price series analyzed earlier in the course, where seasonality was weak.
+
+The two methods differ in three ways. First, the classical trend is missing six months at each end because of the centered moving average, while the STL trend covers the full sample, including the most recent months that matter most for forecasting. Second, STL lets the seasonal pattern change slowly over time, and the pattern did change. Comparing the STL seasonal component in 2013 with 2025, the summer months moved closer to the trend (July from about 7% below trend to about 2% below), which is consistent with more gas being burned for summer electricity generation. At the same time, the late-winter months weakened (March from about 13% above trend to about 6% above). The classical method cannot show either change because it uses one fixed seasonal pattern. Third, the STL trend is smoother and more flexible than the moving average. In both methods, the remainder still shows some structure (runs of positive and negative values tied to warm and cold winters), so it is not pure random noise. Because STL handles the ends of the series and allows the seasonal pattern to evolve, we use it for forecasting.
+
+# Forecasting with STL Decomposition
+
+## Training and Testing Data
+
+The last 12 months (October 2025 - September 2026) are the test set. The rest of the history is used for training. To study how the amount of training data affects forecast accuracy, four training sets with different sizes are used: 156, 120, 84, and 48 months. All four end in September 2025, so the same test set is used for every comparison, and only the starting point changes. Training size is treated as a tuning parameter.
+
+```{r}
+ini.data <- log(gas.recent$Bcf)        # modeling on the log scale
+n0 <- length(ini.data)                 # 168
+
+## training sets (all end at observation n0 - 12)
+train.data01 <- ini.data[1:(n0-12)]
+train.data02 <- ini.data[37:(n0-12)]
+train.data03 <- ini.data[73:(n0-12)]
+train.data04 <- ini.data[109:(n0-12)]
+
+## test set: the last 12 observations, kept on the raw scale (Bcf) for error calculation
+test.data <- gas.recent$Bcf[(n0-11):n0]
+
+## time series objects (start dates move forward 36 months each time)
+train01.ts <- ts(train.data01, frequency = 12, start = c(2012, 10))
+train02.ts <- ts(train.data02, frequency = 12, start = c(2015, 10))
+train03.ts <- ts(train.data03, frequency = 12, start = c(2018, 10))
+train04.ts <- ts(train.data04, frequency = 12, start = c(2021, 10))
+
+## check sizes and end dates before going further
+c(length(train01.ts), length(train02.ts), length(train03.ts), length(train04.ts), length(test.data))
+c(end(train01.ts), end(train04.ts))    # both should end in 2025, month 9
+```
+
+## Forecasts
+
+As in the class case study, each training series is decomposed with STL, the seasonally adjusted series is forecast with the naive method, and the seasonal component is added back.
+
+```{r}
+## STL decomposition on each training set (log scale)
+stl01 <- stl(train01.ts, s.window = 12)
+stl02 <- stl(train02.ts, s.window = 12)
+stl03 <- stl(train03.ts, s.window = 12)
+stl04 <- stl(train04.ts, s.window = 12)
+
+## Forecast the next 12 months with the naive method on the seasonally adjusted series
+fcst01 <- forecast(stl01, h = 12, method = "naive")
+fcst02 <- forecast(stl02, h = 12, method = "naive")
+fcst03 <- forecast(stl03, h = 12, method = "naive")
+fcst04 <- forecast(stl04, h = 12, method = "naive")
+
+## Back-transform the point forecasts from logs to Bcf
+f01 <- exp(fcst01$mean)
+f02 <- exp(fcst02$mean)
+f03 <- exp(fcst03$mean)
+f04 <- exp(fcst04$mean)
+
+## Forecasts next to the actual test values
+test.months <- gas.recent$Month[(n0-11):n0]
+fc.table <- data.frame(Month = test.months, Actual = test.data,
+                       n.156 = as.numeric(f01), n.120 = as.numeric(f02),
+                       n.84 = as.numeric(f03), n.48 = as.numeric(f04))
+kable(fc.table, digits = 0,
+      caption = "Test-set actual consumption (Oct 2025 - Sep 2026) and 12-month STL forecasts from four training sizes (billion cubic feet).")
+```
+
+All four training sizes produce forecasts with the correct seasonal shape: high in December to February, lowest in April and May, and a small rise in July and August. The forecasts are close to the actual values in most months, usually within about 100 Bcf, and January 2026, the peak month, is forecast almost exactly by every model. The forecasts differ mainly in late winter and early spring (November, February, March, April), where the longer training sets give higher values than the 48-month set and than the actual data. All four models under-forecast August and September 2026 by about 100-130 Bcf, a sign that summer use is still growing faster than the models expect.
+
+```{r fig.width=7, fig.height=4, fig.cap="Training data (Oct 2021 - Sep 2025, black), 12-month forecasts from the four training sizes, and actual test values (black points)."}
+plot.start <- c(2021, 10)
+hist.ts <- window(gas.ts, start = plot.start, end = c(2025, 9))
+test.ts <- ts(test.data, frequency = 12, start = c(2025, 10))
+cols <- c("red", "blue", "purple", "navy")
+pchs <- c(16, 17, 19, 21)
+f.list <- list(f01, f02, f03, f04)
+par(mar = c(4, 4, 3, 1))
+plot(hist.ts, lwd = 2, type = "o", cex = 0.3, xlim = c(2021.75, 2026.75),
+     ylim = range(c(hist.ts, test.data, f01, f02, f03, f04)),
+     ylab = "Bcf", xlab = "Year", main = "STL + Naive Forecasts by Training Size")
+for (i in 1:4) {
+  f.ts <- ts(as.numeric(f.list[[i]]), frequency = 12, start = c(2025, 10))
+  lines(f.ts, col = cols[i])
+  points(f.ts, pch = pchs[i], col = cols[i], cex = 0.5)
+}
+points(test.ts, pch = 19, col = "black", cex = 0.6)
+abline(v = 2025.75, lty = 2, col = "gray")
+legend("topleft", lty = c(1, 1, 1, 1, NA), col = c(cols, "black"), pch = c(pchs, 19),
+       c("n = 156", "n = 120", "n = 84", "n = 48", "Actual (test)"), cex = 0.7, bty = "n")
+```
+
+The plot shows the last four years of training data, the four forecasts, and the actual test values (points) to the right of the dashed line. All four forecast lines follow the seasonal pattern of the actual data closely, and the lines nearly overlap from May to September. The visible differences are in the winter and early spring: the red, blue, and purple lines (156, 120, and 84 months) sit above the actual points in February and March 2026, while the navy line (48 months) is lower and closer to the actual values. The longer training sets estimate the seasonal pattern partly from older years, when late-winter and spring use was a larger share of the year, so their forecasts for those months are too high.
+
+## Error Analysis
+
+```{r}
+## Forecast errors (actual - forecast), on the Bcf scale
+fc <- list(f01, f02, f03, f04)
+
+stl.acc <- t(sapply(fc, function(f) acc.fun(test.data = test.data, mod.obj = list(mean = as.numeric(f)))))
+MSE  <- stl.acc[, "MSE"]
+MAPE <- stl.acc[, "MAPE"]                  # percent, relative to the forecast (class acc.fun)
+row.names(stl.acc) <- c("n.156", "n.120", "n. 84", "n. 48")
+kable(round(stl.acc, 3),
+      caption = "Forecast error on the 12-month test set by training size (MSE in squared Bcf; MAPE in percent).")
+```
+
+```{r fig.width=7, fig.height=4, fig.cap="MSE (left) and MAPE (right) of the 12-month forecasts by training size."}
+par(mfrow = c(1, 2), mar = c(4, 4, 3, 1))
+labs <- c("n=156", "n=120", "n=84", "n=48")
+
+plot(1:4, MSE, type = "o", lwd = 2, pch = 16, col = "red", ylab = "MSE (squared Bcf)", xlab = "Training size",
+     main = "MSE", axes = FALSE, ylim = range(MSE) * c(0.9, 1.08))
+axis(1, at = 1:4, labels = labs); axis(2); box()
+text(1:4, MSE, round(MSE), pos = 3, cex = 0.7, col = "red")
+
+plot(1:4, MAPE, type = "o", lwd = 2, pch = 17, col = "blue", ylab = "MAPE (%)", xlab = "Training size",
+     main = "MAPE", axes = FALSE, ylim = range(MAPE) * c(0.9, 1.08))
+axis(1, at = 1:4, labels = labs); axis(2); box()
+text(1:4, MAPE, round(MAPE, 2), pos = 3, cex = 0.7, col = "blue")
+par(mfrow = c(1, 1))
+```
+
+Both error measures agree. MSE and MAPE fall steadily as the training size gets shorter, and the 48-month training set has the smallest error on both: MAPE of about `r round(MAPE[4], 2)`% compared with about `r round(MAPE[1], 2)`% for 156 months, and MSE of about `r format(round(MSE[4]), big.mark = ",")` compared with about `r format(round(MSE[1]), big.mark = ",")`. Unlike the earlier Henry Hub price analysis, the two measures give the same ranking, because there is no single extreme outlier in the test set to distort the MSE.
+
+```{r}
+## Which months contribute most to the error for the best (n = 48) and longest (n = 156) training sets?
+err.table <- data.frame(Month = test.months,
+                        Error.n156 = test.data - as.numeric(f01),
+                        Error.n48  = test.data - as.numeric(f04))
+kable(err.table, digits = 0,
+      caption = "Forecast errors (actual minus forecast, Bcf) by month for the longest and shortest training sets.")
+```
+
+The month-by-month errors explain the ranking. A negative error means the forecast was too high. The 156-month model over-forecasts every month from October 2025 to April 2026 except December and January, with its largest miss in March 2026 (about 240 Bcf too high). The 48-month model's errors in those months are about half as large. From May to September the two models are almost identical, and both under-forecast August and September. So the advantage of the shorter training set comes almost entirely from late winter and spring, where the seasonal pattern has changed the most over the last decade. One exception is December 2025, where the 48-month model under-forecasts by about 160 Bcf, but this does not offset its gains in the other months.
+
+# Exponential Smoothing
+
+**Exponential smoothing** is a family of forecasting methods that predict future values from a weighted average of past values, where recent months get more weight and older months get exponentially less. Unlike the decomposition approach, which estimates the seasonal pattern first and then forecasts what is left, smoothing models update the level, trend, and seasonal pattern together each month.
+
+## Training Data
+
+The smoothing models are fit on the first **156 months (October 2012 - September 2025)** and forecast the same 12 test months used above.
+
+```{r}
+train.gas <- gas.recent$Bcf[1:(n0 - 12)]            # 156 training months
+test.gas  <- gas.recent$Bcf[(n0 - 11):n0]           # 12 test months (same as test.data)
+gas <- ts(train.gas, start = c(2012, 10), frequency = 12)
+c(length(train.gas), length(test.gas))
+end(gas)                                            # should be 2025, month 9
+```
+
+Seasonality can be **additive** (the winter peak is a fixed number of Bcf above normal every year) or **multiplicative** (the winter peak is a fixed percentage above normal, so it grows as the series grows). The exploratory analysis showed that the seasonal swings grow only slightly with the level, so both additive and multiplicative Holt-Winters models are fitted below, and the data are used to decide.
+
+## Candidate Models
+
+Following the case study, eight smoothing models are fitted to the training data, each forecasting 12 months ahead. Each model is also labeled in **ETS notation**, ETS(Error, Trend, Seasonality), where each letter says how that part enters the model: **N** = none, **A** = additive, **M** = multiplicative, and a subscript **d** = damped. A **damped** trend is one that gradually flattens out over the forecast period instead of growing forever.
+
+* **SES (simple exponential smoothing)**, ETS(A,N,N): no trend and no seasonality. The forecast is a flat line at the last smoothed level.
+* **Holt linear**, ETS(A,A,N): named after Charles Holt; a level (the current typical value) plus a linear trend, no seasonality.
+* **Holt additive damped**, ETS(A,$A_d$,N): Holt's trend, flattened over the forecast horizon (the 12 months being forecast) by a damping parameter $\phi$ (phi).
+* **Holt exponential damped**, ETS(A,$M_d$,N): a multiplicative (percentage) trend that is damped.
+* **HW (Holt-Winters) additive**, ETS(A,A,A): Holt's method extended by Peter Winters to include seasonality; level, linear trend, and a seasonal effect of fixed size (in Bcf) added each month.
+* **HW multiplicative**, ETS(M,A,M): level, linear trend, and a seasonal effect that is a fixed percentage of the level.
+* **HW additive damped** and **HW multiplicative damped**: the same two Holt-Winters models with a damped trend.
+
+```{r}
+fit1 = ses(gas, h = 12)
+fit2 = holt(gas, initial = "optimal", h = 12)                   ## optimal alpha and beta
+fit3 = holt(gas, damped = TRUE, h = 12)                         ## additive damping
+fit4 = holt(gas, exponential = TRUE, damped = TRUE, h = 12)     ## multiplicative damp
+fit5 = hw(gas, h = 12, seasonal = "additive")
+fit6 = hw(gas, h = 12, seasonal = "multiplicative")
+fit7 = hw(gas, h = 12, seasonal = "additive", damped = TRUE)
+fit8 = hw(gas, h = 12, seasonal = "multiplicative", damped = TRUE)
+```
+
+## Training Accuracy
+
+```{r}
+accuracy.table = round(rbind(accuracy(fit1), accuracy(fit2), accuracy(fit3), accuracy(fit4),
+                             accuracy(fit5), accuracy(fit6), accuracy(fit7), accuracy(fit8)), 4)
+row.names(accuracy.table) = c("SES ETS(A,N,N)", "Holt Linear ETS(A,A,N)", "Holt Add. Damped ETS(A,Ad,N)",
+                              "Holt Exp. Damped ETS(A,Md,N)", "HW Add. ETS(A,A,A)", "HW Exp. ETS(M,A,M)",
+                              "HW Add. Damp ETS(A,Ad,A)", "HW Exp. Damp ETS(M,Ad,M)")
+kable(accuracy.table, caption = "The accuracy measures of various exponential smoothing models
+      based on the training data")
+```
+
+The table reports how closely each model's one-step-ahead predictions match the training data. The columns are: **ME** (mean error, the average error; near 0 means no systematic over- or under-prediction), **RMSE** (root mean squared error, a typical error size in Bcf that penalizes large misses heavily), **MAE** (mean absolute error, the average size of the error in Bcf), **MPE** and **MAPE** (mean percentage error and mean absolute percentage error, the same ideas expressed as a percent of the actual value), **MASE** (mean absolute scaled error; below 1 means the model beats a simple "same month last year" forecast, above 1 means it does worse), and **ACF1** (the correlation between each error and the previous month's error; near 0 means the model has not left a pattern behind). For all except ME, MPE and ACF1, smaller is better.
+
+The table splits the eight models into two clear groups. The four non-seasonal models (SES and the three Holt models) all fit poorly and almost identically: RMSE of about 325-329 Bcf, MAPE of about 10.2-10.4%, and MASE above 2, which means they fit the training data worse than simply using the same month from last year as the forecast. These models have no seasonal component, so the large winter-summer swings end up in their errors. Adding a trend does not help, because the trend is small compared with the seasonal swings.
+
+The four Holt-Winters models are about three times more accurate: RMSE of about 109-119 Bcf, MAPE of about 3.3-3.7%, and MASE around 0.7. **HW additive has the best training accuracy on every main measure** (RMSE 108.9, MAE 83.3, MAPE 3.30%), with HW additive damped and HW multiplicative damped close behind. HW multiplicative (undamped) is the weakest Holt-Winters model and its errors are the most correlated from one month to the next (ACF1 = 0.42), so it leaves the most pattern unexplained.
+
+## Forecast Plots
+
+```{r fig.align='center', fig.width=6, fig.height=6.5, fig.cap="Training data (Oct 2012 - Sep 2025), 12-month forecasts from the eight smoothing models, and actual test values (black points)."}
+par(mfrow = c(2, 1), mar = c(4, 4, 3, 1))
+###### plot the original data
+pred.id = 157:168
+plot(1:156, train.gas, lwd = 2, type = "o", ylab = "Bcf", xlab = "Month index (1 = Oct 2012, 157 = Oct 2025)",
+     xlim = c(1, 168), ylim = c(900, 4000), cex = 0.3,
+     main = "Non-seasonal Smoothing Models")
+lines(pred.id, fit1$mean, col = "red")
+lines(pred.id, fit2$mean, col = "blue")
+lines(pred.id, fit3$mean, col = "purple")
+lines(pred.id, fit4$mean, col = "navy")
+##
+points(pred.id, fit1$mean, pch = 16, col = "red", cex = 0.5)
+points(pred.id, fit2$mean, pch = 17, col = "blue", cex = 0.5)
+points(pred.id, fit3$mean, pch = 19, col = "purple", cex = 0.5)
+points(pred.id, fit4$mean, pch = 21, col = "navy", cex = 0.5)
+points(pred.id, test.gas, pch = 19, col = "black", cex = 0.6)    # actual test values
+legend("bottomleft", ncol = 3, lty = c(1, 1, 1, 1, NA), col = c("red", "blue", "purple", "navy", "black"),
+       pch = c(16, 17, 19, 21, 19),
+       c("SES", "Holt Linear", "Holt Linear Damped", "Holt Multiplicative Damped", "Actual (test)"),
+       cex = 0.7, bty = "n")
+###########
+plot(1:156, train.gas, lwd = 2, type = "o", ylab = "Bcf", xlab = "Month index (1 = Oct 2012, 157 = Oct 2025)",
+     xlim = c(1, 168), ylim = c(900, 4000), cex = 0.3,
+     main = "Holt-Winters Trend and Seasonal Smoothing Models")
+lines(pred.id, fit5$mean, col = "red")
+lines(pred.id, fit6$mean, col = "blue")
+lines(pred.id, fit7$mean, col = "purple")
+lines(pred.id, fit8$mean, col = "navy")
+##
+points(pred.id, fit5$mean, pch = 16, col = "red", cex = 0.5)
+points(pred.id, fit6$mean, pch = 17, col = "blue", cex = 0.5)
+points(pred.id, fit7$mean, pch = 19, col = "purple", cex = 0.5)
+points(pred.id, fit8$mean, pch = 21, col = "navy", cex = 0.5)
+points(pred.id, test.gas, pch = 19, col = "black", cex = 0.6)    # actual test values
+legend("bottomleft", ncol = 3, lty = c(1, 1, 1, 1, NA), col = c("red", "blue", "purple", "navy", "black"),
+       pch = c(16, 17, 19, 21, 19),
+       c("HW Additive", "HW Multiplicative", "HW Additive Damped", "HW Multiplicative Damped", "Actual (test)"),
+       cex = 0.7, bty = "n")
+```
+
+The top panel shows why the non-seasonal models fail. SES and the two damped Holt models give an almost flat forecast at about 2,460 Bcf, the level of September 2025, the last training month. Their smoothing parameter $\alpha$ (alpha, the weight given to the newest observation) is essentially 1, so they simply repeat the most recent value. Holt linear adds a slight slope but is still nearly a straight line. None of them can produce the winter peak, so they miss December 2025 to February 2026 by 700-1,400 Bcf.
+
+The bottom panel shows that all four Holt-Winters forecasts follow the actual test values closely. They reproduce the winter peak in January 2026, the spring low in May, and the summer bump in July and August. The four lines are close to each other; the biggest visible gap from the actual values is in March 2026, where all four over-forecast by about 230-300 Bcf, and in August and September 2026, where they under-forecast slightly. The forecasts continue the upward trend, but the trend is small over 12 months, so the seasonal pattern dominates their shape.
+
+## Test-Set Accuracy
+
+```{r}
+pred.accuracy = rbind("SES ETS(A,N,N)" = acc.fun(test.data = test.gas, mod.obj = fit1),
+                      "Holt.Add ETS(A,A,N)" = acc.fun(test.data = test.gas, mod.obj = fit2),
+                      "Holt.Add.Damp ETS(A,Ad,N)" = acc.fun(test.data = test.gas, mod.obj = fit3),
+                      "Holt.Exp ETS(A,Md,N)" = acc.fun(test.data = test.gas, mod.obj = fit4),
+                      "HW.Add ETS(A,A,A)" = acc.fun(test.data = test.gas, mod.obj = fit5),
+                      "HW.Exp ETS(M,A,M)" = acc.fun(test.data = test.gas, mod.obj = fit6),
+                      "HW.Add.Damp ETS(A,Ad,A)" = acc.fun(test.data = test.gas, mod.obj = fit7),
+                      "HW.Exp.Damp ETS(M,Ad,M)" = acc.fun(test.data = test.gas, mod.obj = fit8))
+kable(round(pred.accuracy, 3), caption = "The accuracy measures of various exponential smoothing models
+      based on the testing data (MSE in squared Bcf; MAPE in percent)")
+```
+
+This table measures forecast accuracy on the 12 test months using the class function `acc.fun()` defined above. **MSE** (mean squared error) is the average of the squared forecast errors, so large misses count heavily; **MAPE** (mean absolute percentage error) is the average size of the error as a percent of the forecast. Smaller is better for both.
+
+The test-set results confirm the training results. The non-seasonal models have test MSE above 338,000 and MAPE of 16-18%, while all four Holt-Winters models have MSE between about 15,000 and 18,000 and MAPE between 3.4% and 3.9%, more than 20 times smaller in MSE.
+
+Among the Holt-Winters models, the two measures disagree slightly. **HW additive has the smallest MSE** (about 15,316), while **HW multiplicative has the smallest MAPE** (3.41% compared with 3.79%). MSE squares the errors, so it is driven by the large winter months, where HW additive is closer; MAPE weights every month equally in percentage terms, and HW multiplicative is closer in several of the low-use months. The differences among the Holt-Winters models are small compared with the gap between them and the non-seasonal models.
+
+Within the smoothing family, we choose **HW additive, ETS(A,A,A) (linear trend, additive seasonality)** as the best model. It has the best training accuracy on every measure and the best test MSE, and its MAPE is close to the best. This is consistent with the serial plot, where the seasonal swings did not grow much with the level, and with the exploratory analysis, where additive and multiplicative seasonality could not be clearly separated. The damped versions did not help, which makes sense because the trend over the sample is steady rather than leveling off.
+
+# Comparing the Two Approaches
+
+The two approaches were tuned separately: the STL section compared training sizes, and the smoothing section compared model types using the full 156-month training set. To answer the overall question, the best candidates from each approach are compared on the same 12 test months. Since the STL results showed that recent data forecasts better, Holt-Winters additive is also refit on the same **48-month** training window (October 2021 - September 2025), so that method and training size can be separated.
+
+All candidates are scored with the same class function `acc.fun()` used above, so the numbers are directly comparable with the earlier tables.
+
+```{r}
+## HW additive refit on the most recent 48 training months
+gas48 <- window(gas, start = c(2021, 10))
+fit5.48 <- hw(gas48, h = 12, seasonal = "additive")
+
+cand <- list("STL + naive (n = 156)" = as.numeric(f01),
+             "STL + naive (n = 48)"  = as.numeric(f04),
+             "HW additive ETS(A,A,A) (n = 156)" = as.numeric(fit5$mean),
+             "HW multiplicative ETS(M,A,M) (n = 156)" = as.numeric(fit6$mean),
+             "HW additive ETS(A,A,A) (n = 48)"  = as.numeric(fit5.48$mean))
+cmp.err <- t(sapply(cand, function(f) acc.fun(test.data = test.gas, mod.obj = list(mean = f))))
+kable(round(cmp.err, 3),
+      caption = "Test-set accuracy (Oct 2025 - Sep 2026) of the best decomposition and smoothing candidates, computed with the class acc.fun() (MSE in squared Bcf; MAPE in percent).")
+best.name <- rownames(cmp.err)[which.min(cmp.err[, "MAPE"])]
+```
+
+```{r fig.align='center', fig.width=6, fig.height=6.5, fig.cap="Last four years of training data (Oct 2021 - Sep 2025), 12-month forecasts from the STL candidates (top) and Holt-Winters candidates (bottom), and actual test values (black points)."}
+par(mfrow = c(2, 1), mar = c(4, 4, 3, 1))
+hist.id <- 109:156
+pred.id <- 157:168
+yl <- range(c(train.gas[hist.id], test.gas, unlist(cand))) * c(1, 1.2)   # headroom for the legend
+###### STL + naive candidates
+plot(hist.id, train.gas[hist.id], lwd = 2, type = "o", ylab = "Bcf",
+     xlab = "Month index (109 = Oct 2021, 157 = Oct 2025)",
+     xlim = c(109, 168), ylim = yl, cex = 0.3, main = "Decomposition: STL + Naive Forecasts")
+lines(pred.id, cand[[1]], col = "red")
+lines(pred.id, cand[[2]], col = "blue")
+points(pred.id, cand[[1]], pch = 16, col = "red", cex = 0.5)
+points(pred.id, cand[[2]], pch = 17, col = "blue", cex = 0.5)
+points(pred.id, test.gas, pch = 19, col = "black", cex = 0.6)
+legend("topleft", lty = c(1, 1, NA), col = c("red", "blue", "black"), pch = c(16, 17, 19),
+       c(names(cand)[1:2], "Actual (test)"), cex = 0.7, bty = "n")
+###########
+plot(hist.id, train.gas[hist.id], lwd = 2, type = "o", ylab = "Bcf",
+     xlab = "Month index (109 = Oct 2021, 157 = Oct 2025)",
+     xlim = c(109, 168), ylim = yl, cex = 0.3, main = "Exponential Smoothing: Holt-Winters Forecasts")
+lines(pred.id, cand[[3]], col = "red")
+lines(pred.id, cand[[4]], col = "purple")
+lines(pred.id, cand[[5]], col = "navy")
+points(pred.id, cand[[3]], pch = 16, col = "red", cex = 0.5)
+points(pred.id, cand[[4]], pch = 19, col = "purple", cex = 0.5)
+points(pred.id, cand[[5]], pch = 21, col = "navy", cex = 0.5)
+points(pred.id, test.gas, pch = 19, col = "black", cex = 0.6)
+legend("topleft", lty = c(1, 1, 1, NA), col = c("red", "purple", "navy", "black"), pch = c(16, 19, 21, 19),
+       c(names(cand)[3:5], "Actual (test)"), cex = 0.7, bty = "n")
+```
+
+```{r fig.align='center', fig.width=6, fig.height=3.5, fig.cap="Monthly forecast errors (actual minus forecast, Bcf) on the test set for the two 48-month models and HW additive on 156 months. Values below the zero line are over-forecasts."}
+err.mat <- sapply(cand, function(f) test.gas - f)
+par(mar = c(5, 4, 3, 1))
+plot(1:12, err.mat[, 2], type = "o", col = "blue", pch = 17, cex = 0.6,
+     ylim = range(err.mat[, c(2, 3, 5)]), xaxt = "n", xlab = "",
+     ylab = "Error (Bcf)", main = "Forecast Errors by Month")
+lines(1:12, err.mat[, 3], type = "o", col = "red", pch = 16, cex = 0.6)
+lines(1:12, err.mat[, 5], type = "o", col = "navy", pch = 21, cex = 0.6)
+axis(1, at = 1:12, labels = gas.recent$Month[157:168], las = 2, cex.axis = 0.7)
+abline(h = 0, lty = 2, col = "gray")
+legend("bottomleft", lty = 1, col = c("blue", "red", "navy"), pch = c(17, 16, 21),
+       names(cand)[c(2, 3, 5)], cex = 0.7, bty = "n")
+```
+
+**Training window matters more than method.** With 156 months of training data, the STL forecast (MAPE `r round(cmp.err[1,2], 2)`%) already beats both Holt-Winters models (`r round(cmp.err[3,2], 2)`% and `r round(cmp.err[4,2], 2)`%). When both methods use only the most recent 48 months, their MSE drops by roughly half and they become almost equally accurate: STL + naive has the smallest MAPE (`r round(cmp.err[2,2], 2)`%), compared with `r round(cmp.err[5,2], 2)`% for HW additive, and HW additive has a slightly smaller MSE (`r format(round(cmp.err[5,1]), big.mark = ",")` vs. `r format(round(cmp.err[2,1]), big.mark = ",")`). The gap between the two methods on the same window is much smaller than the gap between the two window lengths.
+
+This agrees with what the decomposition showed: the seasonal pattern has shifted over the last decade (more summer use, less late-winter use). The STL forecast adapts to that shift because its seasonal component is estimated locally. The Holt-Winters models fitted to 156 months estimated $\gamma \approx 0$, which means they treat the seasonal pattern as fixed and average over old and new years. Restricting either method to recent data has the same effect: the seasonal pattern reflects how gas is used now.
+
+**Where the models miss.** The error plot shows the same pattern for all three models plotted: they over-forecast March 2026 (late winter is weaker than the history suggests) and under-forecast August and September 2026 (summer power-plant use is still growing). December 2025 was colder than usual and all three models under-forecast it by about 130-165 Bcf. These are weather and structural-shift errors that neither method can capture from the series alone.
+
+# Final Model and Forecast
+
+The final model is chosen by test-set **MAPE**, the same criterion used to choose the training size, because it treats every month equally in percentage terms instead of letting the large winter months dominate. The best candidate is **`r best.name`**.
+
+**Why STL + naive over HW additive?** On the same 48-month window the two are nearly tied: STL + naive has the lower MAPE (`r round(cmp.err[2,2], 2)`% vs. `r round(cmp.err[5,2], 2)`%), while HW additive has a slightly lower MSE (`r format(round(cmp.err[5,1]), big.mark = ",")` vs. `r format(round(cmp.err[2,1]), big.mark = ",")`, a difference of less than 1%). Since MAPE was the pre-set selection criterion and the MSE gap is negligible, STL + naive is kept as the final model. It also has an advantage in interpretation: its STL seasonal component is estimated locally, which directly reflects the shifting seasonal pattern found in the decomposition. HW additive is kept as a check on the final forecast.
+
+To make a real forecast, the model is refit with the same 48-month window, moved forward to the most recent data (**October 2022 - September 2026**), so the newest year is included, and it forecasts **October 2026 - September 2027**.
+
+Following the class notes, the best smoothing model is also **refit on the entire data (all 168 months)** to update its smoothing parameters:
+
+```{r}
+gas.full = ts(gas.recent$Bcf, start = c(2012, 10), frequency = 12)
+final.model = hw(gas.full, h = 12, seasonal = "additive")
+smoothing.parameter = final.model$model$par[1:3]
+kable(round(smoothing.parameter, 4), col.names = "Estimate",
+      caption = "Estimated values of the smoothing parameters in Holt-Winters linear trend with additive seasonality, ETS(A,A,A), refit on the entire data (Oct 2012 - Sep 2026)")
+```
+
+Each smoothing parameter is between 0 and 1 and controls how fast its part of the model reacts to new data (near 1 = mostly trusts the newest month; near 0 = mostly trusts the long history):
+
+* **$\alpha \approx$ `r round(smoothing.parameter[1], 2)` (level):** each new month moves the level about `r round(100*smoothing.parameter[1])`% of the way toward the new observation, so the level updates gradually.
+* **$\beta \approx$ `r round(smoothing.parameter[2], 4)` (trend):** essentially 0, so the slope is nearly constant: a steady upward trend over the whole period.
+* **$\gamma \approx$ `r round(smoothing.parameter[3], 4)` (seasonality):** essentially 0, so on the full 14 years the seasonal pattern is treated as fixed. This is exactly why the full-history Holt-Winters model cannot follow the recent seasonal shift, and why the 48-month window forecasts better.
+
+The final forecast below uses the selected STL + naive model, refit on the most recent 48 months:
+
+```{r}
+## Refit STL + naive on the most recent 48 months (log scale) and forecast 12 months ahead
+final.ts  <- window(log(gas.ts), start = c(2022, 10))
+final.stl <- stl(final.ts, s.window = 12)
+final.fc  <- forecast(final.stl, h = 12, method = "naive", level = c(80, 95))
+
+## HW additive on the same 48 months, as a check
+final.hw <- hw(window(gas.ts, start = c(2022, 10)), h = 12, seasonal = "additive")
+
+fc.months <- format(seq(as.Date("2026-10-01"), by = "month", length.out = 12), "%Y-%m")
+final.table <- data.frame(Month = fc.months,
+                          Forecast = exp(as.numeric(final.fc$mean)),
+                          Lower.95 = exp(as.numeric(final.fc$lower[, 2])),
+                          Upper.95 = exp(as.numeric(final.fc$upper[, 2])),
+                          HW.additive = as.numeric(final.hw$mean))
+kable(final.table, digits = 0,
+      caption = "Final STL + naive forecast (48-month window) of U.S. natural gas consumption, Oct 2026 - Sep 2027, with 95% prediction interval, and the HW additive forecast for comparison (Bcf).")
+```
+
+```{r fig.align='center', fig.width=6, fig.height=4.5, fig.cap="Final forecast, Oct 2026 - Sep 2027: observed data since Oct 2019 (black), STL + naive forecast on the most recent 48 months (red) with 95% prediction limits (red dotted), and HW additive ETS(A,A,A) forecast on the same window for comparison (blue)."}
+hist.plot <- window(gas.ts, start = c(2019, 10))
+fc.ts <- ts(final.table$Forecast, start = c(2026, 10), frequency = 12)
+hw.ts <- ts(final.table$HW.additive, start = c(2026, 10), frequency = 12)
+lo95 <- ts(final.table$Lower.95, start = c(2026, 10), frequency = 12)
+hi95 <- ts(final.table$Upper.95, start = c(2026, 10), frequency = 12)
+par(mar = c(4, 4, 3, 1))
+plot(hist.plot, lwd = 2, type = "o", cex = 0.3, xlim = c(2019.75, 2027.75),
+     ylim = range(c(hist.plot, lo95, hi95)), ylab = "Bcf", xlab = "Year",
+     main = "Final Forecast: Oct 2026 - Sep 2027")
+lines(fc.ts, col = "red")
+points(fc.ts, pch = 16, col = "red", cex = 0.5)
+lines(lo95, col = "red", lwd = 1, lty = 3)
+lines(hi95, col = "red", lwd = 1, lty = 3)
+lines(hw.ts, col = "blue")
+points(hw.ts, pch = 17, col = "blue", cex = 0.5)
+abline(v = 2026.75, lty = 2, col = "gray")
+legend("topleft", lty = c(1, 1, 3, 1), col = c("black", "red", "red", "blue"), pch = c(NA, 16, NA, 17),
+       c("Observed", "STL + naive forecast", "95% prediction limits", "HW additive forecast"),
+       cex = 0.7, bty = "n")
+```
+
+The forecast keeps the usual shape of the year: a peak of about `r format(round(final.table$Forecast[4]), big.mark = ",")` Bcf in January 2027, a low near `r format(round(final.table$Forecast[8]), big.mark = ",")` Bcf in May, and a summer bump in July and August. The total forecast for the year is about `r format(round(sum(final.table$Forecast)), big.mark = ",")` Bcf, about `r round(100*(sum(final.table$Forecast)/sum(test.gas) - 1), 1)`% above the October 2025 - September 2026 total.
+
+The HW additive forecast on the same 48 months follows nearly the same path but is a little lower in every month (total about `r format(round(sum(final.table$HW.additive)), big.mark = ",")` Bcf). The difference comes from the trend: the naive method carries forward the last seasonally adjusted value, which was high because September 2026 was above normal, while HW additive estimates a smoothed level and trend. The two forecasts are well inside each other's 95% intervals, so either would be a reasonable choice.
+
+The **95% prediction limits** get wider further out, from about $\pm$ 7% in October 2026 to about $\pm$ 25% by September 2027. The 95% interval for January 2027 runs from about `r format(round(final.table$Lower.95[4]), big.mark = ",")` to `r format(round(final.table$Upper.95[4]), big.mark = ",")` Bcf, which reflects how much a cold or mild winter can move consumption.
+
+# Conclusions
+
+This project modeled monthly U.S. natural gas consumption (October 2012 - September 2026) with time series decomposition and exponential smoothing, and compared the forecasts on the same 12 held-out months. The answers to the four practical questions are:
+
+1. **Structure.** The series has a strong seasonal pattern (STL seasonal strength `r round(F.season, 2)`) and a clear upward trend (strength `r round(F.trend, 2)`), with use about 30% higher at the end of the window than at the start. January is about 37% above trend and May about 16% below. The seasonal pattern has changed: summer use has grown and late-winter use has weakened.
+2. **Training size.** For STL + naive forecasting, shorter training windows were more accurate. The 48-month window had the lowest MSE and MAPE, and errors rose steadily as older data was added.
+3. **Smoothing model.** Non-seasonal models (SES and Holt) failed, with test MAPE of 16-18%. All four Holt-Winters models forecast within about 4%, and HW additive was the best in the smoothing family on training accuracy and test MSE.
+4. **Overall.** On the same 48-month window, STL + naive and HW additive were nearly tied (MAPE `r round(cmp.err[2,2], 2)`% vs. `r round(cmp.err[5,2], 2)`%). STL + naive was chosen by MAPE and forecasts about `r format(round(sum(final.table$Forecast)), big.mark = ",")` Bcf of consumption for October 2026 - September 2027, with a January 2027 peak near `r format(round(final.table$Forecast[4]), big.mark = ",")` Bcf.
+
+The main lesson is that, for a series whose seasonal pattern is slowly changing, choosing **how much history to use** improved accuracy more than choosing between decomposition and smoothing.
+
+# Limitations and Possible Improvements
+
+**Limitations**
+
+* **One test year.** All rankings come from a single 12-month test set. A different forecast window could change the ranking, especially between the two close 48-month models.
+* **No weather information.** Consumption depends heavily on temperature, which none of the models include. A very cold or mild winter will cause large errors, as seen in December 2025 and March 2026.
+* **Short-term only.** Both methods assume the current trend and seasonal pattern continue, so they are suited to forecasts of about a year, not long-run planning.
+* **Naive trend.** The STL + naive forecast has no trend, so it carries the last seasonally adjusted value forward. It depends on how typical that last month was.
+* **Back-transformation.** STL was fit on the log scale, and exponentiating the forecast gives the median rather than the mean on the original scale, so point forecasts may be slightly low.
+* **Training size was tuned on the test set.** The 48-month window was chosen using the same test year it is evaluated on, so its accuracy is likely a little optimistic.
+
+**Possible improvements**
+
+* Use **rolling-origin (time series) cross-validation**, which repeats the train/test split over several forecast years, to choose the training size and model more reliably.
+* Add **heating and cooling degree days** as predictors, for example with a regression model with ARIMA errors, to account for weather.
+* Compare with **automatic ETS selection** (`ets()`) and **seasonal ARIMA** models, and fit Holt-Winters on the log scale.
+* Update the model each month as new EIA data are released.
+
+# References
+
+* U.S. Energy Information Administration. *U.S. Natural Gas Total Consumption (MMcf), monthly.* <https://www.eia.gov/dnav/ng/hist/n9140us2m.htm>. Accessed November 2026.
+* Hyndman, R. J., and Athanasopoulos, G. (2021). *Forecasting: Principles and Practice*, 3rd ed. OTexts. <https://otexts.com/fpp3/>.
+* Hyndman, R. J., et al. *forecast: Forecasting Functions for Time Series and Linear Models.* R package. <https://pkg.robjhyndman.com/forecast/>.
+* Cleveland, R. B., Cleveland, W. S., McRae, J. E., and Terpenning, I. (1990). STL: A seasonal-trend decomposition procedure based on loess. *Journal of Official Statistics*, 6(1), 3-73.
+* STA321 course notes and case studies (time series decomposition and exponential smoothing), West Chester University. <https://pengdsci.github.io/STA321/>.
